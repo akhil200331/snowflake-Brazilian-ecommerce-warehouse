@@ -100,6 +100,7 @@ SELECT ORDER_STATUS, COUNT(*) as delivered_date_null_cnt FROM RAW_ORDERS WHERE O
 
 select * from RAW_ORDERS where ORDER_PURCHASE_TIMESTAMP is null or order_approved_at is null or order_delivered_carrier_date is null or order_delivered_customer_date is null or order_estimated_delivery_date is null ORDER BY ORDER_STATUS;
 
+
 -- 3. Order Items
 select count(distinct order_id) as order_id_cnt,count(*) as records from RAW_ORDER_ITEMS; -- not tallying
 -- check for concatenate key
@@ -146,4 +147,5 @@ select count(distinct seller_id) as cnt_unique_records,count(*) as records from 
 select * from RAW_SELLERS where seller_zip_code_prefix is null or seller_city is null or seller_state is null; -- Good to go
 
 
--- Orphaned Records
+-- 7. Raw Geo Location
+select count(*) as records,count(distinct geolocation_zip_code_prefix) from RAW_GEOLOCATION;
