@@ -149,3 +149,19 @@ select * from RAW_SELLERS where seller_zip_code_prefix is null or seller_city is
 
 -- 7. Raw Geo Location
 select count(*) as records,count(distinct geolocation_zip_code_prefix) from RAW_GEOLOCATION;
+
+WITH check_golocation AS (
+  SELECT 
+    COUNT(*) AS records 
+  FROM raw_geolocation 
+  GROUP BY 
+    geolocation_city,
+    geolocation_lat,
+    geolocation_lng,
+    geolocation_state,
+    geolocation_zip_code_prefix
+)
+SELECT count(records) 
+FROM check_golocation;
+
+select * from 
