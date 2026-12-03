@@ -18,3 +18,9 @@ create schema if not exists transformed_data;
 
 -- Create Schema for ERROR Records
 create schema if not exists error;
+
+-- Create Schema for star reporting
+create schema if not exists reporting_star;
+
+-- Create Schema for snoflake Schema
+create schema if not exists reporting_normalized;

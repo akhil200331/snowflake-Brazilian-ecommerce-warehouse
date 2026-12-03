@@ -16,10 +16,9 @@ SELECT
     ORDER_ITEM_ID,
     PRODUCT_ID,
     SELLER_ID,
-    SHIPPING_LIMIT_DATE,
-    PRICE,
-    FREIGHT_VALUE,
-
+    TRY_TO_TIMESTAMP_LTZ(SHIPPING_LIMIT_DATE) as SHIPPING_LIMIT_DATE,
+    TRY_TO_DECIMAL(PRICE, 20, 2) AS PRICE,
+    TRY_TO_DECIMAL(FREIGHT_VALUE, 20, 2) AS FREIGHT_VALUE,
     _SOURCE_FILE,
     _FILE_ROW_NUMBER,
     _FILE_LAST_MODIFIED,
@@ -31,9 +30,9 @@ SELECT
             ORDER_ITEM_ID,
             PRODUCT_ID,
             SELLER_ID,
-            SHIPPING_LIMIT_DATE,
-            PRICE,
-            FREIGHT_VALUE
+            TRY_TO_TIMESTAMP_LTZ(SHIPPING_LIMIT_DATE),
+            try_to_decimal(PRICE,20,2),
+            try_to_decimal(FREIGHT_VALUE,20,2)
         )),
         256
     ) AS HASH_KEY_RAW,

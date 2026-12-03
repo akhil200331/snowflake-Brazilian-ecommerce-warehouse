@@ -163,5 +163,3 @@ WITH check_golocation AS (
 )
 SELECT count(records) 
 FROM check_golocation;
-
-select * from 
