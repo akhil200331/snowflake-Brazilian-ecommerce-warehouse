@@ -1,0 +1,315 @@
+-- =====================================================
+-- SP_LOAD_GEOLOCATION
+-- SCD Type 2 load: RAW_DATA.RAW_GEOLOCATION -> TRANSFORMED_DATA.GEOLOCATION
+-- Incremental: reads only Bronze rows with _LOADED_AT in (watermark, max]
+-- All-or-nothing: reject log + MERGE + watermark move in one transaction
+-- Generated from 01_geolocation.sql
+-- =====================================================
+USE ROLE SYSADMIN;
+USE WAREHOUSE ECOM_DEV;
+USE DATABASE ECOM_DWH_DEV;
+USE SCHEMA TRANSFORMED_DATA;
+
+CREATE OR REPLACE PROCEDURE TRANSFORMED_DATA.SP_LOAD_GEOLOCATION()
+RETURNS VARCHAR
+LANGUAGE SQL
+EXECUTE AS CALLER
+AS
+$$
+DECLARE
+    v_batch_id  NUMBER;
+    wm_from     TIMESTAMP_LTZ;
+    wm_to       TIMESTAMP_LTZ;
+    v_received  NUMBER DEFAULT 0;
+    v_rejected  NUMBER DEFAULT 0;
+    v_inserted  NUMBER DEFAULT 0;
+BEGIN
+    -- open a log row
+    INSERT INTO CONTROL.ETL_BATCH_LOG (PIPELINE_NAME, STATUS) VALUES ('LOAD_GEOLOCATION', 'RUNNING');
+    SELECT MAX(BATCH_ID) INTO :v_batch_id
+    FROM CONTROL.ETL_BATCH_LOG WHERE PIPELINE_NAME = 'LOAD_GEOLOCATION' AND STATUS = 'RUNNING';
+
+    -- incremental window
+    SELECT LAST_LOADED_AT INTO :wm_from FROM CONTROL.ETL_WATERMARK WHERE TABLE_NAME = 'RAW_GEOLOCATION';
+    SELECT MAX(_LOADED_AT) INTO :wm_to   FROM RAW_DATA.RAW_GEOLOCATION;
+
+    -- ---------------------------------------------
+    -- Staging (temp tables, DDL: must stay outside the transaction)
+    -- ---------------------------------------------
+    -- =====================================================
+    -- 1. GEOLOCATION
+    -- SCD TYPE 2 IMPLEMENTATION
+    -- =====================================================
+
+
+    -- A. PREPARE SOURCE DATA AND GENERATE HASH
+
+    CREATE OR REPLACE TEMP TABLE STG_GEOLOCATION_RAW_HASHING AS
+
+    SELECT
+        GEOLOCATION_ZIP_CODE_PREFIX,
+        GEOLOCATION_LAT,
+        GEOLOCATION_LNG,
+        GEOLOCATION_CITY,
+        GEOLOCATION_STATE,
+        _SOURCE_FILE,
+        _FILE_ROW_NUMBER,
+        _FILE_LAST_MODIFIED,
+        _LOADED_AT,
+
+        SHA2(
+            TO_JSON(ARRAY_CONSTRUCT(
+                GEOLOCATION_ZIP_CODE_PREFIX,
+                GEOLOCATION_LAT,
+                GEOLOCATION_LNG,
+                GEOLOCATION_STATE,
+                GEOLOCATION_CITY
+            )),
+            256
+        ) AS HASH_KEY_RAW,
+
+        TO_JSON(ARRAY_CONSTRUCT(
+            GEOLOCATION_ZIP_CODE_PREFIX,
+            GEOLOCATION_LAT,
+            GEOLOCATION_LNG,
+            GEOLOCATION_STATE,
+            GEOLOCATION_CITY
+        )) AS DATA
+
+    FROM RAW_DATA.RAW_GEOLOCATION
+    WHERE _LOADED_AT >  :wm_from
+      AND _LOADED_AT <= :wm_to
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY GEOLOCATION_ZIP_CODE_PREFIX, GEOLOCATION_LAT, GEOLOCATION_LNG
+        ORDER BY _LOADED_AT DESC, _FILE_LAST_MODIFIED DESC, _SOURCE_FILE DESC, _FILE_ROW_NUMBER DESC
+    ) = 1;
+
+    -- B. CREATE TARGET HASHING TEMP TABLE
+
+    CREATE OR REPLACE TEMP TABLE STG_GEOLOCATION_TARGET_HASHING AS
+
+    SELECT
+        GEOLOCATION_ZIP_CODE_PREFIX,
+        GEOLOCATION_LAT,
+        GEOLOCATION_LNG,
+        GEOLOCATION_CITY,
+        GEOLOCATION_STATE,
+        ENDED_AT,
+
+        SHA2(
+            TO_JSON(ARRAY_CONSTRUCT(
+                GEOLOCATION_ZIP_CODE_PREFIX,
+                GEOLOCATION_LAT,
+                GEOLOCATION_LNG,
+                GEOLOCATION_STATE,
+                GEOLOCATION_CITY
+            )),
+            256
+        ) AS HASH_KEY_TARGET
+
+    FROM TRANSFORMED_DATA.GEOLOCATION
+    WHERE ENDED_AT IS NULL;
+
+    -- C. FIND REJECTED ROWS
+    -- Records already present in active target
+
+    CREATE OR REPLACE TEMP TABLE STG_GEOLOCATION_REJECTED_ROWS AS
+
+    SELECT SR.*
+
+    FROM STG_GEOLOCATION_RAW_HASHING SR
+
+    WHERE EXISTS (
+        SELECT 1
+        FROM STG_GEOLOCATION_TARGET_HASHING ST
+        WHERE ST.GEOLOCATION_ZIP_CODE_PREFIX =
+              SR.GEOLOCATION_ZIP_CODE_PREFIX
+          AND ST.GEOLOCATION_LAT = SR.GEOLOCATION_LAT
+          AND ST.GEOLOCATION_LNG = SR.GEOLOCATION_LNG
+          AND ST.HASH_KEY_TARGET = SR.HASH_KEY_RAW
+          AND ST.ENDED_AT IS NULL
+    );
+
+    -- E. PREPARE CLEAN RECORDS
+    -- Remove unchanged target records and deduplicate source batch
+
+    CREATE OR REPLACE TEMP TABLE STG_GEOLOCATION_CLEAN_RECORDS AS
+
+    SELECT SR.*
+
+    FROM STG_GEOLOCATION_RAW_HASHING SR
+
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM STG_GEOLOCATION_REJECTED_ROWS RR
+        WHERE RR.HASH_KEY_RAW = SR.HASH_KEY_RAW
+    );
+
+    -- F. PREPARE MERGE SOURCE
+    -- EXPIRE: Existing coordinate key with changed attributes
+    -- INSERT: New coordinate key or changed record
+
+    CREATE OR REPLACE TEMP TABLE STG_GEOLOCATION_MERGE_SOURCE AS
+
+    -- 1. EXPIRE OLD ACTIVE VERSION
+
+    SELECT
+        S.*,
+        'EXPIRE' AS ACTION
+
+    FROM STG_GEOLOCATION_CLEAN_RECORDS S
+
+    INNER JOIN STG_GEOLOCATION_TARGET_HASHING T
+        ON T.GEOLOCATION_ZIP_CODE_PREFIX =
+           S.GEOLOCATION_ZIP_CODE_PREFIX
+       AND T.GEOLOCATION_LAT = S.GEOLOCATION_LAT
+       AND T.GEOLOCATION_LNG = S.GEOLOCATION_LNG
+       AND T.ENDED_AT IS NULL
+
+    WHERE T.HASH_KEY_TARGET <> S.HASH_KEY_RAW
+
+
+    UNION ALL
+
+
+    -- 2. INSERT NEW VERSION
+
+    SELECT
+        S.*,
+        'INSERT' AS ACTION
+
+    FROM STG_GEOLOCATION_CLEAN_RECORDS S
+
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM STG_GEOLOCATION_TARGET_HASHING T
+        WHERE T.GEOLOCATION_ZIP_CODE_PREFIX =
+              S.GEOLOCATION_ZIP_CODE_PREFIX
+          AND T.GEOLOCATION_LAT = S.GEOLOCATION_LAT
+          AND T.GEOLOCATION_LNG = S.GEOLOCATION_LNG
+          AND T.ENDED_AT IS NULL
+          AND T.HASH_KEY_TARGET = S.HASH_KEY_RAW
+    );
+
+    -- counts for the log
+    SELECT COUNT(*) INTO :v_received FROM STG_GEOLOCATION_RAW_HASHING;
+    SELECT COUNT(*) INTO :v_rejected FROM STG_GEOLOCATION_REJECTED_ROWS;
+    SELECT COUNT(*) INTO :v_inserted FROM STG_GEOLOCATION_MERGE_SOURCE WHERE ACTION = 'INSERT';
+
+    -- ---------------------------------------------
+    -- All-or-nothing: reject log + MERGE + watermark
+    -- ---------------------------------------------
+    BEGIN TRANSACTION;
+
+    -- D. INSERT REJECTED ROWS
+
+    INSERT INTO ERROR.REJECTED_RECORDS
+    (
+        SOURCE_TABLE,
+        BUSINESS_KEY,
+        REJECT_REASON,
+        RAW_RECORD
+    )
+
+    SELECT
+        'GEOLOCATION',
+        GEOLOCATION_ZIP_CODE_PREFIX,
+        'Duplicate record found - already exists in active target',
+        PARSE_JSON(DATA)
+
+    FROM STG_GEOLOCATION_REJECTED_ROWS;
+
+    -- H. SCD TYPE 2 MERGE
+
+    MERGE INTO TRANSFORMED_DATA.GEOLOCATION T
+
+    USING STG_GEOLOCATION_MERGE_SOURCE S
+
+    ON  T.GEOLOCATION_ZIP_CODE_PREFIX =
+        S.GEOLOCATION_ZIP_CODE_PREFIX
+
+    AND T.GEOLOCATION_LAT = S.GEOLOCATION_LAT
+
+    AND T.GEOLOCATION_LNG = S.GEOLOCATION_LNG
+
+    AND T.ENDED_AT IS NULL
+
+    AND S.ACTION = 'EXPIRE'
+
+
+    -- EXPIRE EXISTING RECORD
+
+    WHEN MATCHED THEN
+
+    UPDATE SET
+        T.ENDED_AT = CURRENT_TIMESTAMP()
+
+
+    -- INSERT NEW OR CHANGED RECORD
+
+    WHEN NOT MATCHED AND S.ACTION = 'INSERT' THEN
+
+    INSERT
+    (
+        GEOLOCATION_ZIP_CODE_PREFIX,
+        GEOLOCATION_LAT,
+        GEOLOCATION_LNG,
+        GEOLOCATION_CITY,
+        GEOLOCATION_STATE,
+        CREATED_AT,
+        ENDED_AT,
+        _SOURCE_FILE,
+        _FILE_ROW_NUMBER,
+        _BRONZE_LOADED_AT
+    )
+
+    VALUES
+    (
+        S.GEOLOCATION_ZIP_CODE_PREFIX,
+        S.GEOLOCATION_LAT,
+        S.GEOLOCATION_LNG,
+        S.GEOLOCATION_CITY,
+        S.GEOLOCATION_STATE,
+        CURRENT_TIMESTAMP(),
+        NULL,
+        S._SOURCE_FILE,
+        S._FILE_ROW_NUMBER,
+        S._LOADED_AT
+    );
+
+    -- Update the watermark
+    UPDATE CONTROL.ETL_WATERMARK
+    SET LAST_LOADED_AT = :wm_to, UPDATED_AT = CURRENT_TIMESTAMP()
+    WHERE TABLE_NAME = 'RAW_GEOLOCATION' AND :wm_to > LAST_LOADED_AT;
+
+    COMMIT;
+
+    -- clean up
+    -- I. DROP TEMPORARY STAGING TABLES
+
+    DROP TABLE IF EXISTS STG_GEOLOCATION_RAW_HASHING;
+
+    DROP TABLE IF EXISTS STG_GEOLOCATION_TARGET_HASHING;
+
+    DROP TABLE IF EXISTS STG_GEOLOCATION_REJECTED_ROWS;
+
+    DROP TABLE IF EXISTS STG_GEOLOCATION_CLEAN_RECORDS;
+
+    DROP TABLE IF EXISTS STG_GEOLOCATION_MERGE_SOURCE;
+
+    UPDATE CONTROL.ETL_BATCH_LOG
+    SET END_TIME = CURRENT_TIMESTAMP(), STATUS = 'SUCCESS',
+        RECORDS_RECEIVED = :v_received, RECORDS_INSERTED = :v_inserted, RECORDS_REJECTED = :v_rejected
+    WHERE BATCH_ID = :v_batch_id;
+
+    RETURN 'SUCCESS received=' || v_received || ' inserted=' || v_inserted || ' rejected=' || v_rejected;
+
+EXCEPTION
+    WHEN OTHER THEN
+        ROLLBACK;
+        UPDATE CONTROL.ETL_BATCH_LOG
+        SET END_TIME = CURRENT_TIMESTAMP(), STATUS = 'FAILED', ERROR_MESSAGE = :SQLERRM
+        WHERE BATCH_ID = :v_batch_id;
+        RAISE;
+END;
+$$;
