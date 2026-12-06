@@ -52,8 +52,8 @@ BEGIN
         try_to_decimal(REVIEW_SCORE,5,1) as REVIEW_SCORE,
         REVIEW_COMMENT_TITLE,
         REVIEW_COMMENT_MESSAGE,
-        try_to_timestamp_ltz(REVIEW_CREATION_DATE,'YYYY-MM-DD HH24:MI:SS') as REVIEW_CREATION_DATE,
-        try_to_timestamp_ltz(REVIEW_ANSWER_TIMESTAMP,'YYYY-MM-DD HH24:MI:SS') as REVIEW_ANSWER_TIMESTAMP,
+        try_to_timestamp_ntz(REVIEW_CREATION_DATE,'YYYY-MM-DD HH24:MI:SS') as REVIEW_CREATION_DATE,
+        try_to_timestamp_ntz(REVIEW_ANSWER_TIMESTAMP,'YYYY-MM-DD HH24:MI:SS') as REVIEW_ANSWER_TIMESTAMP,
         _SOURCE_FILE,
         _FILE_ROW_NUMBER,
         _FILE_LAST_MODIFIED,
@@ -66,8 +66,8 @@ BEGIN
                 try_to_decimal(REVIEW_SCORE,5,1),
                 REVIEW_COMMENT_TITLE,
                 REVIEW_COMMENT_MESSAGE,
-                try_to_timestamp_ltz(REVIEW_CREATION_DATE,'YYYY-MM-DD HH24:MI:SS'),
-                try_to_timestamp_ltz(REVIEW_ANSWER_TIMESTAMP,'YYYY-MM-DD HH24:MI:SS')
+                try_to_timestamp_ntz(REVIEW_CREATION_DATE,'YYYY-MM-DD HH24:MI:SS'),
+                try_to_timestamp_ntz(REVIEW_ANSWER_TIMESTAMP,'YYYY-MM-DD HH24:MI:SS')
             )),
             256
         ) AS HASH_KEY_RAW,
