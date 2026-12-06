@@ -316,9 +316,8 @@ Results of `05_profile_raw_data.sql` and `06_profile_followup.sql`:
 - [x] Incremental loading in Bronze and Silver (watermark)
 - [x] Star and normalised reporting views
 - [x] Stored procedures, batch logging and a scheduled task
-- [ ] Validation that fails the run
-- [ ] Unique geolocation grain (one row per zip prefix)
-- [ ] Separate roles (loader, analyst, Power BI reader)
+- [x] Validation that fails the run
+- [x] Separate roles (loader, analyst, Power BI reader)
 - [ ] Power BI model and dashboards
 
 ## Tech stack
