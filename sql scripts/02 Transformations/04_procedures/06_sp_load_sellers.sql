@@ -30,8 +30,19 @@ BEGIN
     FROM CONTROL.ETL_BATCH_LOG WHERE PIPELINE_NAME = 'LOAD_SELLERS' AND STATUS = 'RUNNING';
 
     -- incremental window
-    SELECT LAST_LOADED_AT INTO :wm_from FROM CONTROL.ETL_WATERMARK WHERE TABLE_NAME = 'RAW_SELLERS';
-    SELECT MAX(_LOADED_AT) INTO :wm_to   FROM RAW_DATA.RAW_SELLERS;
+    -- Transformation watermark
+    SELECT COALESCE(
+        MAX(LAST_LOADED_AT),
+        '1900-01-01 00:00:00'::TIMESTAMP_LTZ
+    )
+    INTO :wm_from
+    FROM CONTROL.ETL_WATERMARK
+    WHERE TABLE_NAME = 'SELLERS';
+
+    -- Latest available Bronze timestamp
+    SELECT MAX(_LOADED_AT)
+    INTO :wm_to
+    FROM RAW_DATA.RAW_SELLERS;
 
     -- ---------------------------------------------
     -- Staging (temp tables, DDL: must stay outside the transaction)
@@ -216,9 +227,30 @@ BEGIN
         );
 
     -- Update Watermark
-    UPDATE CONTROL.ETL_WATERMARK
-    SET LAST_LOADED_AT = :wm_to, UPDATED_AT = CURRENT_TIMESTAMP()
-    WHERE TABLE_NAME = 'RAW_SELLERS' AND :wm_to > LAST_LOADED_AT;
+    MERGE INTO CONTROL.ETL_WATERMARK T
+    USING (
+        SELECT
+            'SELLERS' AS TABLE_NAME,
+            :wm_to AS LAST_LOADED_AT
+    ) S
+    ON T.TABLE_NAME = S.TABLE_NAME
+
+    WHEN MATCHED THEN
+        UPDATE SET
+            T.LAST_LOADED_AT = S.LAST_LOADED_AT,
+            T.UPDATED_AT = CURRENT_TIMESTAMP()
+
+    WHEN NOT MATCHED THEN
+        INSERT (
+            TABLE_NAME,
+            LAST_LOADED_AT,
+            UPDATED_AT
+        )
+        VALUES (
+            S.TABLE_NAME,
+            S.LAST_LOADED_AT,
+            CURRENT_TIMESTAMP()
+        );
 
     COMMIT;
 
