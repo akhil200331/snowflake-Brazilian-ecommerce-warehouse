@@ -11,16 +11,16 @@ create schema if not exists LANDING;
 create schema if not exists CONTROL;
 
 -- Create Schema for Bronze Layer
-create schema if not exists raw_data;
+create schema if not exists RAW_DATA;
 
 -- Create Schema for Silver Layer
-create schema if not exists transformed_data;
+create schema if not exists TRANSFORMED_DATA;
 
 -- Create Schema for ERROR Records
-create schema if not exists error;
+create schema if not exists ERROR;
 
 -- Create Schema for star reporting
-create schema if not exists reporting_star;
+create schema if not exists REPORTING_STAR;
 
 -- Create Schema for snoflake Schema
-create schema if not exists reporting_normalized;
+create schema if not exists REPORTING_NORMALIZED;
