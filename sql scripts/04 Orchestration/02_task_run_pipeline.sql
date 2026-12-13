@@ -10,7 +10,7 @@
 -- -----------------------------------------------------
 -- 1. CREATE THE TASK
 -- -----------------------------------------------------
-USE ROLE ECOM_LOADER;
+USE ROLE SYSADMIN;
 USE WAREHOUSE ECOM_DEV;
 USE DATABASE ECOM_DWH_DEV;
 USE SCHEMA CONTROL;
@@ -65,3 +65,5 @@ ALTER TASK CONTROL.T_RUN_PIPELINE RESUME;
 --   SHOW TASKS LIKE 'T_RUN_PIPELINE' IN SCHEMA CONTROL;
 -- Remove it:
 --   DROP TASK IF EXISTS CONTROL.T_RUN_PIPELINE;
+
+select * from control.etl_batch_log;
