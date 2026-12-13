@@ -1,8 +1,8 @@
 # Olist E-Commerce 360° Data Warehouse on Snowflake
 
-An automated, incremental data warehouse built in Snowflake on the public [Olist Brazilian E-Commerce dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce). New CSV files are ingested on a schedule, cleansed and versioned with **SCD Type 2**, and exposed as **star-schema** and **normalised (snowflake-schema)** views for Power BI.
+An automated, incremental data warehouse built in Snowflake on the public [Olist Brazilian E-Commerce dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce). New CSV files are ingested on a schedule, cleansed and versioned with **SCD Type 2**, and exposed as **star-schema** and **normalised (snowflake-schema)** views for Power BI, where a three-page report covers sales, delivery performance, products and sellers.
 
-**Contents:** [Problem statement](#problem-statement) · [Architecture](#architecture) · [How it works](#how-it-works) · [Incoming files](#incoming-file-naming) · [Data model](#data-model) · [Repository](#repository-structure) · [Setup](#setup-and-run-order) · [Operating](#operating-the-pipeline) · [Design decisions](#key-design-decisions) · [Validation](#validation) · [Roadmap](#roadmap)
+**Contents:** [Problem statement](#problem-statement) · [Architecture](#architecture) · [How it works](#how-it-works) · [Incoming files](#incoming-file-naming) · [Data model](#data-model) · [Repository](#repository-structure) · [Setup](#setup-and-run-order) · [Operating](#operating-the-pipeline) · [Design decisions](#key-design-decisions) · [Validation](#validation) · [Power BI report](#power-bi-report) · [Roadmap](#roadmap)
 
 ---
 
@@ -192,7 +192,7 @@ sql scripts/
     ├── 01_sp_run_pipeline.sql             SP_RUN_PIPELINE: ingest, transform, validate
     └── 02_task_run_pipeline.sql           the scheduled task T_RUN_PIPELINE
 data/raw/                                  the nine Olist CSV files (initial load)
-PBI Report file/                           brazilian_ecommerce_report.pbix (Power BI report)
+PBI Report file/                           brazilian_ecommerce_report.pbix (Power BI report, 3 pages)
 ```
 
 | Object | What it contains |
@@ -319,6 +319,30 @@ Results of `05_profile_raw_data.sql` and `06_profile_followup.sql`:
 
 ---
 
+## Power BI report
+
+The report `PBI Report file/brazilian_ecommerce_report.pbix` reads the eight views of `REPORTING_STAR` and has three pages.
+
+**Connection.** Snowflake connector, **Import** mode, role `ECOM_PBI_READER`, warehouse `ECOM_DEV`, database `ECOM_DWH_DEV`, schema `REPORTING_STAR`. Schedule the dataset refresh after the pipeline's 02:00 India-time run (for example 03:00), since the views only show new data once the pipeline has loaded it.
+
+**Model.** `V_FACT_ORDERS` is the hub. `V_DIM_DATE` connects to it on the purchase date key (the active relationship); the other four date keys are inactive and used with `USERELATIONSHIP`. `V_FACT_ORDERS` filters `V_FACT_ORDER_ITEMS`, `V_FACT_PAYMENTS` and `V_FACT_REVIEWS` on `ORDER_ID`. `V_DIM_CUSTOMER` connects to orders, and `V_DIM_PRODUCT` and `V_DIM_SELLER` connect to order items. `V_DIM_DATE` is marked as the date table and `month_name` is sorted by `month_number`. All measures live in one measures table (`Measure(KPI)`), grouped into display folders.
+
+**Pages**
+
+| Page | Question it answers | Main content |
+|---|---|---|
+| 1. Executive overview | How is the business doing? | KPI cards (revenue, orders, average order value, average delivery days, review score), revenue and orders by `year_month` with year, quarter and month drill-down, revenue by customer state and by product category, payment type split |
+| 2. Delivery performance | Are orders arriving on time, and where not? | Average delivery days, late orders %, average days late, orders delivered; late % by month; delivery-time distribution; average delivery days by state; late-order detail table |
+| 3. Products and sellers | What sells, who sells it, who needs attention? | Active sellers, products sold, average price, freight % of price; category treemap with product drill-down; price against review score by category; seller table with revenue, items sold, review score and late %; top states by revenue |
+
+**Measures.** Revenue (`SUM` of `PRICE`), orders (distinct `ORDER_ID`), average order value, average delivery days, late orders % (orders with `DELIVERY_DELAY_DAYS` above 0 divided by orders with a delay value), average days late (late orders only), orders delivered, active sellers (distinct `SELLER_ID`), products sold (distinct `PRODUCT_ID`), average price and freight % of price. Review score and late % by seller or category use `CROSSFILTER` set to both directions between orders and order items, because reviews join to orders and a seller or category filter cannot reach them otherwise.
+
+**Theme.** One light theme across all pages: canvas `#F5F7FA`, white cards, navy `#1F2A44` for titles and header band, teal `#0E8F8A` as the main colour, amber `#F2A900` as the second, and coral `#E4572E` reserved for bad results (late, low score). Font is Segoe UI.
+
+**Notes.** Revenue comes from order items, so cancelled and unavailable orders are included unless the measure filters on order status. The data covers 2016 to 2018, so year-on-year comparisons are only meaningful from 2017.
+
+---
+
 ## Known limitations
 
 - The reporting validation scripts have to be run by hand. The Silver checks run inside the pipeline.
@@ -336,7 +360,7 @@ Results of `05_profile_raw_data.sql` and `06_profile_followup.sql`:
 - [x] Stored procedures, batch logging and a scheduled task
 - [x] Validation that fails the run
 - [x] Separate roles (loader, analyst, Power BI reader)
-- [ ] Power BI model and dashboards (starter report in `PBI Report file/`)
+- [x] Power BI model and three report pages: executive overview, delivery performance, products and sellers
 
 ## Tech stack
 

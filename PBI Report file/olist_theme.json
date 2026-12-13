@@ -1,0 +1,23 @@
+{
+  "name": "Olist 360",
+  "dataColors": ["#0E8F8A", "#F2A900", "#1F2A44", "#E4572E", "#6B7280", "#5FBFB9", "#F7D27A", "#8E9AB5"],
+  "background": "#FFFFFF",
+  "foreground": "#1F2A44",
+  "tableAccent": "#0E8F8A",
+  "good": "#0E8F8A",
+  "neutral": "#F2A900",
+  "bad": "#E4572E",
+  "textClasses": {
+    "title":   { "fontFace": "Segoe UI Semibold", "fontSize": 12, "color": "#1F2A44" },
+    "label":   { "fontFace": "Segoe UI", "fontSize": 10, "color": "#6B7280" },
+    "callout": { "fontFace": "Segoe UI Semibold", "fontSize": 24, "color": "#1F2A44" }
+  },
+  "visualStyles": {
+    "*": {
+      "*": {
+        "background": [{ "color": { "solid": { "color": "#FFFFFF" } }, "transparency": 0 }],
+        "border": [{ "show": true, "color": { "solid": { "color": "#E3E8EF" } }, "radius": 6 }]
+      }
+    }
+  }
+}
