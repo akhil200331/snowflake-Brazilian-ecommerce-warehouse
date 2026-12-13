@@ -39,9 +39,11 @@ flowchart LR
     T[Scheduled task<br/>T_RUN_PIPELINE] -->|CALL| P[SP_RUN_PIPELINE]
     P --> I[SP_INGEST_RAW]
     P --> L[SP_LOAD_TRANSFORMED]
+    P --> V[SP_VALIDATE_PIPELINE]
+    V -. reads .-> D
     I -.-> C
     L -.-> D
-    P -. logs .-> K[CONTROL<br/>ETL_BATCH_LOG<br/>ETL_WATERMARK]
+    P -. logs .-> K[CONTROL<br/>ETL_BATCH_LOG<br/>ETL_WATERMARK<br/>DQ_CHECK / DQ_CHECK_RESULT]
 ```
 
 This is a **medallion** layout: Bronze (raw, as received) → Silver (clean, typed, versioned) → Gold (reporting views).
@@ -54,7 +56,7 @@ This is a **medallion** layout: Bronze (raw, as received) → Silver (clean, typ
 | `RAW_DATA` | Bronze | One table per CSV, every column as text, plus lineage columns. Append-only; never modified |
 | `TRANSFORMED_DATA` | Silver | Typed, deduplicated tables with SCD Type 2 history |
 | `ERROR` | Quality | `REJECTED_RECORDS`: rows that were not loaded, with the reason and the raw record |
-| `CONTROL` | Metadata | `ETL_BATCH_LOG` (what ran, counts, errors), `ETL_WATERMARK` (how far each table has been read), the scheduled task and `SP_RUN_PIPELINE` |
+| `CONTROL` | Metadata | `ETL_BATCH_LOG` (what ran, counts, errors), `ETL_WATERMARK` (how far each table has been read), `DQ_CHECK` and `DQ_CHECK_RESULT` (data-quality checks and their results), the scheduled task, `SP_RUN_PIPELINE` and `SP_VALIDATE_PIPELINE` |
 | `REPORTING_STAR` | Gold | Star schema: dimension and fact views |
 | `REPORTING_NORMALIZED` | Gold | Snowflake schema: normalised dimension and fact views |
 
@@ -68,7 +70,7 @@ One scheduled task runs the whole flow. Each run:
 2. **Ingest (`SP_INGEST_RAW`).** Runs `COPY INTO` for the nine Bronze tables. Snowflake remembers which files it already loaded, so only **new files** are read. Every row gets lineage columns: `_SOURCE_FILE`, `_FILE_ROW_NUMBER`, `_FILE_LAST_MODIFIED` and `_LOADED_AT`.
 3. **Transform (`SP_LOAD_TRANSFORMED`).** Calls the nine `SP_LOAD_*` procedures in dependency order: reference tables first (geolocation, customers, sellers, category translation, products), then orders, then order items, payments and reviews.
 4. **Inside each table procedure:**
-   1. Read only Bronze rows with `_LOADED_AT` after the table's **watermark** (incremental).
+   1. Read only Bronze rows with `_LOADED_AT` after the table's **watermark** (incremental). Silver keeps its own watermark row per table, named after the Silver table (`ORDERS`, `CUSTOMERS`, ...). A table with no row yet starts from 1900-01-01, so the first run reads everything.
    2. Convert text to proper types (`TRY_TO_*`, so a bad value becomes NULL instead of failing the load).
    3. **Deduplicate:** keep the newest row per business key.
    4. Compute a **hash** of the business columns and compare it with the hash of the current (active) Silver row.
@@ -76,7 +78,8 @@ One scheduled task runs the whole flow. Each run:
    6. **New or changed** → one `MERGE` closes the old version (`_ENDED_AT = now`) and inserts the new one (`_ENDED_AT = NULL`).
    7. The reject log, the `MERGE` and the watermark move happen in **one transaction**, so a failure leaves nothing half-done and the same rows are retried next run.
    8. A row in `CONTROL.ETL_BATCH_LOG` records start, end, status, and counts received / inserted / rejected, or the error message.
-5. **Reporting.** The Gold schemas are standard views over the **active** Silver rows (`_ENDED_AT IS NULL`), so they are always current. There is nothing to refresh; Power BI only needs its own dataset refresh.
+5. **Validate (`SP_VALIDATE_PIPELINE`).** Runs the 49 checks stored in `CONTROL.DQ_CHECK` (36 `ERROR`, 13 `WARN`) and writes one row per check to `CONTROL.DQ_CHECK_RESULT`. If any `ERROR` check finds bad rows, or a check cannot run, the procedure raises an error, so the pipeline run and the task show as **FAILED**. `WARN` failures are recorded but do not fail the run.
+6. **Reporting.** The Gold schemas are standard views over the **active** Silver rows (`_ENDED_AT IS NULL`), so they are always current. There is nothing to refresh; Power BI only needs its own dataset refresh.
 
 ### SCD Type 2 example
 
@@ -93,18 +96,21 @@ Reporting reads only rows where `_ENDED_AT IS NULL`. History queries read all ro
 
 ## Incoming file naming
 
-The ingest patterns look for the dataset name anywhere in the file name:
+The ingest patterns expect the original Olist file name, with an optional `.gz`:
 
 ```
-.*olist_orders_dataset.*\.csv(\.gz)?
+.*olist_orders_dataset\.csv(\.gz)?
 ```
+
+The pattern allows any folder in front of the name, but **nothing between the dataset name and `.csv`**. The nine names are `olist_customers_dataset`, `olist_geolocation_dataset`, `olist_orders_dataset`, `olist_order_items_dataset`, `olist_order_payments_dataset`, `olist_order_reviews_dataset`, `olist_products_dataset`, `olist_sellers_dataset` and `product_category_name_translation`.
 
 **Rules for new files**
 
-- Keep the original dataset name inside the name and add a date, for example `olist_orders_dataset_20261206.csv` or `olist_customers_dataset_20261206.csv`. The category file is `product_category_name_translation_20261206.csv`.
-- **Never reuse a file name.** Snowflake skips files it has already loaded (it remembers them for 64 days), so a corrected file with the same name is ignored. Give the corrected file a new name.
+- Keep the original file name and put each new batch in its **own folder on the stage**, for example `@LANDING.STG_RAW_OLIST/20261206/olist_orders_dataset.csv`. Snowflake tracks files by their full path, so the same name in a new folder is treated as a new file.
+- A file name with a date added (`olist_orders_dataset_20261206.csv`) will **not** match. If you prefer that style, add `.*` before `\.csv` in the patterns in `07_sp_ingest_raw.sql` and `03_raw_data_loading.sql`.
+- **Never reuse a path.** Snowflake skips files it has already loaded (it remembers them for 64 days), so a corrected file at the same path is ignored.
 - A new file may repeat rows already loaded. That is safe: unchanged rows are detected by hash and rejected, and only real changes create a new version.
-- Upload to the stage `@LANDING.STG_RAW_OLIST` using Snowsight, the VS Code Snowflake extension, or `snow stage copy`.
+- Upload with Snowsight, the VS Code Snowflake extension, `snow stage copy <folder> @LANDING.STG_RAW_OLIST/<batch folder>`, or `PUT`.
 
 ---
 
@@ -160,9 +166,9 @@ The date dimension covers order, review and shipping-limit dates.
 sql scripts/
 ├── 00 Setup/
 │   ├── 01_creating_database_schemas.sql   database + the 7 schemas
-│   ├── 02_roles_setup.sql                 grants for SYSADMIN (objects, procedures, tasks, EXECUTE TASK)
+│   ├── 02_roles_setup.sql                 SYSADMIN grants, plus the ECOM_LOADER / ECOM_ANALYST / ECOM_PBI_READER roles
 │   ├── 03_logging_tables_creation.sql     CONTROL.ETL_BATCH_LOG
-│   └── 04_watermark_table.sql             CONTROL.ETL_WATERMARK (+ seed statement)
+│   └── 04_watermark_table.sql             CONTROL.ETL_WATERMARK
 ├── 01 Ingestion/
 │   ├── 01_landing.sql                     file format + internal stage
 │   ├── 02_raw_data_tables.sql             nine Bronze tables
@@ -174,24 +180,28 @@ sql scripts/
 ├── 02 Transformations/
 │   ├── 01_silver_tables.sql               Silver DDL + ERROR.REJECTED_RECORDS
 │   ├── 02_load_tables/                    original per-table SCD Type 2 scripts (01 to 09), kept for reference
-│   ├── 03_transformed_data_validation.sql data-quality checks on Silver
-│   ├── 04_procedures/                     sp_load_<table>.sql x 9: the scripts above as procedures
-│   └── 05_sp_load_transformed.sql         SP_LOAD_TRANSFORMED: runs the nine in order
+│   ├── 03_transformed_data_validation.sql manual data-quality queries on Silver
+│   ├── 04_procedures/                     01_ to 09_sp_load_<table>.sql: the scripts above as procedures
+│   ├── 05_sp_load_transformed.sql         SP_LOAD_TRANSFORMED: runs the nine in order
+│   ├── 06_data_quality_check_setup.sql    CONTROL.DQ_CHECK (49 checks) and DQ_CHECK_RESULT
+│   └── 07_sp_validate_pipeline.sql        SP_VALIDATE_PIPELINE: runs the checks, fails the run on errors
 ├── 03 Reporting or Conformed Data/
 │   ├── 01_star_schema/                    star views + validation
 │   └── 02_normalized_schema/              normalised views + validation
 └── 04 Orchestration/
-    ├── 01_sp_run_pipeline.sql             SP_RUN_PIPELINE: ingest, then transform
+    ├── 01_sp_run_pipeline.sql             SP_RUN_PIPELINE: ingest, transform, validate
     └── 02_task_run_pipeline.sql           the scheduled task T_RUN_PIPELINE
 data/raw/                                  the nine Olist CSV files (initial load)
+PBI Report file/                           brazilian_ecommerce_report.pbix (Power BI report)
 ```
 
 | Object | What it contains |
 |---|---|
 | `SP_LOAD_<TABLE>` (9) | Incremental SCD Type 2 load for one table: read window, type conversion, dedupe, hash compare, reject log, `MERGE`, watermark, batch log |
 | `SP_LOAD_TRANSFORMED` | Calls the nine table procedures in order; stops and fails if one fails |
-| `SP_INGEST_RAW` | The nine `COPY INTO` statements with the file patterns above |
-| `SP_RUN_PIPELINE` | `SP_INGEST_RAW`, then `SP_LOAD_TRANSFORMED` |
+| `SP_INGEST_RAW` | The nine `COPY INTO` statements with the file patterns above, then one `RAW_*` watermark row per Bronze table (latest `_LOADED_AT`, for monitoring) |
+| `SP_VALIDATE_PIPELINE` | Runs every active check in `CONTROL.DQ_CHECK`, stores the results, raises an error if an `ERROR` check fails |
+| `SP_RUN_PIPELINE` | `SP_INGEST_RAW`, then `SP_LOAD_TRANSFORMED`, then `SP_VALIDATE_PIPELINE` |
 | `T_RUN_PIPELINE` | Scheduled task that calls `SP_RUN_PIPELINE` |
 
 ---
@@ -205,27 +215,29 @@ data/raw/                                  the nine Olist CSV files (initial loa
 | 1 | `00 Setup/01_creating_database_schemas.sql` | ACCOUNTADMIN, then SYSADMIN |
 | 2 | `00 Setup/02_roles_setup.sql` | ACCOUNTADMIN |
 | 3 | `00 Setup/03_logging_tables_creation.sql` | SYSADMIN |
-| 4 | `00 Setup/04_watermark_table.sql` (creates the table only) | SYSADMIN |
+| 4 | `00 Setup/04_watermark_table.sql` (creates the table only; no seed needed) | SYSADMIN |
 | 5 | `01 Ingestion/01_landing.sql`, `02_raw_data_tables.sql` | SYSADMIN |
 | 6 | `02 Transformations/01_silver_tables.sql` | SYSADMIN |
-| 7 | Seed the watermarks (below) | SYSADMIN |
-| 8 | Create the 12 procedures: `01 Ingestion/07_sp_ingest_raw.sql`, `02 Transformations/04_procedures/*`, `05_sp_load_transformed.sql`, `04 Orchestration/01_sp_run_pipeline.sql` | SYSADMIN |
-| 9 | Upload the CSVs to `@LANDING.STG_RAW_OLIST` | any |
+| 7 | `02 Transformations/06_data_quality_check_setup.sql` (checks table) | SYSADMIN |
+| 8 | Create the procedures: `01 Ingestion/07_sp_ingest_raw.sql`, `02 Transformations/04_procedures/*`, `05_sp_load_transformed.sql`, `07_sp_validate_pipeline.sql`, then `04 Orchestration/01_sp_run_pipeline.sql` | SYSADMIN |
+| 9 | Upload the CSVs to `@LANDING.STG_RAW_OLIST` | SYSADMIN |
 | 10 | `CALL CONTROL.SP_RUN_PIPELINE();` (first full load) | SYSADMIN |
 | 11 | `03 Reporting or Conformed Data/` views, then their validation scripts | SYSADMIN |
-| 12 | `04 Orchestration/02_task_run_pipeline.sql` (test the task, then resume it) | SYSADMIN |
+| 12 | `04 Orchestration/02_task_run_pipeline.sql` (creates the task and runs it once, then `ALTER TASK ... RESUME` to start the schedule) | SYSADMIN |
 
-**Seed the watermarks for a new install** (step 7). The epoch date makes the first run read everything:
+**Watermarks.** Nothing has to be seeded. Each silver procedure reads its row in `CONTROL.ETL_WATERMARK` (named after the Silver table) and falls back to 1900-01-01 when there is none, then writes the row after a successful load. If Silver is already fully loaded and you only want to avoid a re-read, insert each table's row with the latest `_LOADED_AT` of its Bronze table. Otherwise the first run re-reads all of Bronze and logs every unchanged row as rejected.
 
-```sql
-INSERT INTO CONTROL.ETL_WATERMARK (TABLE_NAME, LAST_LOADED_AT)
-SELECT column1, '1970-01-01'::TIMESTAMP_LTZ
-FROM VALUES ('RAW_CUSTOMERS'), ('RAW_GEOLOCATION'), ('RAW_ORDERS'), ('RAW_ORDER_ITEMS'),
-            ('RAW_ORDER_PAYMENTS'), ('RAW_ORDER_REVIEWS'), ('RAW_PRODUCTS'), ('RAW_SELLERS'),
-            ('RAW_CATEGORY_TRANSLATION');
-```
+To start over, truncate the Bronze, Silver and `ERROR.REJECTED_RECORDS` tables, remove the files from the stage, and delete the rows of `CONTROL.ETL_WATERMARK`.
 
-If Silver is already loaded from everything in Bronze, seed with `MAX(_LOADED_AT)` of each Bronze table instead (the commented block in `04_watermark_table.sql`), otherwise the first run re-reads all of Bronze and logs every unchanged row as rejected.
+### Roles
+
+`02_roles_setup.sql` creates three roles and grants them to `SYSADMIN`:
+
+| Role | Can do |
+|---|---|
+| `ECOM_LOADER` | Run the pipeline: use the warehouse, read and write the stage, insert into Bronze, insert and update Silver and `ERROR`, run tasks |
+| `ECOM_ANALYST` | Read the reporting views and the Silver tables |
+| `ECOM_PBI_READER` | Read the reporting views only; use this role for the Power BI connection |
 
 ---
 
@@ -240,8 +252,13 @@ SELECT BATCH_ID, PIPELINE_NAME, START_TIME, END_TIME, STATUS,
        RECORDS_RECEIVED, RECORDS_INSERTED, RECORDS_REJECTED, ERROR_MESSAGE
 FROM CONTROL.ETL_BATCH_LOG ORDER BY BATCH_ID DESC LIMIT 20;
 
--- how far each table has been read
-SELECT * FROM CONTROL.ETL_WATERMARK;
+-- how far each table has been read (RAW_* = Bronze, plain names = Silver)
+SELECT * FROM CONTROL.ETL_WATERMARK ORDER BY TABLE_NAME;
+
+-- latest data-quality results
+SELECT * FROM CONTROL.DQ_CHECK_RESULT
+WHERE BATCH_ID = (SELECT MAX(BATCH_ID) FROM CONTROL.DQ_CHECK_RESULT)
+ORDER BY STATUS DESC, CHECK_NAME;
 
 -- task runs
 SELECT NAME, STATE, SCHEDULED_TIME, COMPLETED_TIME, ERROR_MESSAGE
@@ -255,7 +272,7 @@ ALTER TASK CONTROL.T_RUN_PIPELINE RESUME;
 
 Every task run starts the warehouse (60-second minimum billing), so keep the schedule modest and suspend the task when the project is idle.
 
-**If a run fails:** the failing procedure's row in `ETL_BATCH_LOG` shows `FAILED` with the error text. Its transaction is rolled back and its watermark did not move, so after fixing the cause, run `CALL CONTROL.SP_RUN_PIPELINE();` again and it continues from the same point.
+**If a run fails:** the failing procedure's row in `ETL_BATCH_LOG` shows `FAILED` with the error text (a failed validation lists the failing checks; details are in `DQ_CHECK_RESULT`). A failed load rolls back and its watermark did not move, so after fixing the cause, run `CALL CONTROL.SP_RUN_PIPELINE();` again and it continues from the same point.
 
 ---
 
@@ -263,13 +280,13 @@ Every task run starts the warehouse (60-second minimum billing), so keep the sch
 
 **Bronze keeps everything as text.** A bad value can never fail a load; types are applied in Silver. Bronze is append-only, so it is the permanent record.
 
-**Incremental loading in both layers.** Bronze skips files it already loaded. Silver reads only rows whose `_LOADED_AT` is after a per-table watermark, and the watermark moves forward in the same transaction as the data it covers.
+**Incremental loading in both layers.** Bronze skips files it already loaded. Silver reads only rows whose `_LOADED_AT` is after a per-table watermark, and the watermark moves forward in the same transaction as the data it covers. Silver and Bronze keep separate watermark rows, so recording what Bronze holds can never skip rows that Silver has not read yet.
 
 **SCD Type 2 with hash comparison and one `MERGE`.** Change detection compares `SHA2(TO_JSON(ARRAY_CONSTRUCT(business columns)), 256)` of the incoming row and the active row. The hash covers business columns only, never load metadata, and is NULL-safe. Each changed record appears twice in the merge source: an `EXPIRE` row (matches the active row and closes it) and an `INSERT` row (never matches, so it is inserted).
 
 **Newest-wins deduplication happens before the comparison.** If one batch holds two versions of a record, only the newest is compared with the active row, so an older version can never overwrite a newer one.
 
-**No surrogate keys.** History is found through the business key plus `_ENDED_AT IS NULL`. Snowflake does not enforce primary or foreign keys, so they would only be documentation.
+**No surrogate keys.** History is found through the business key plus `_ENDED_AT IS NULL`. The primary and foreign keys in `01_silver_tables.sql` are documentation only: Snowflake does not enforce them, and under SCD Type 2 a key appears more than once.
 
 **Timestamp types.** Business timestamps from the CSVs (order dates, review dates, shipping limit date) are `TIMESTAMP_NTZ`: they are local Brazil times with no timezone, so they are never shifted by the session timezone. Technical timestamps (`_LOADED_AT`, `_CREATED_AT`, `_ENDED_AT`, `_FILE_LAST_MODIFIED`, log and watermark times) are `TIMESTAMP_LTZ`: they are real instants taken from `CURRENT_TIMESTAMP()` or file metadata.
 
@@ -295,17 +312,18 @@ Results of `05_profile_raw_data.sql` and `06_profile_followup.sql`:
 
 ## Validation
 
+- **In the pipeline:** `SP_VALIDATE_PIPELINE` runs 49 checks from `CONTROL.DQ_CHECK` after every load (36 `ERROR`, 13 `WARN`): null keys, duplicate active keys, SCD sequence, orphan references, and business rules. An `ERROR` failure, or a check that cannot run, fails the pipeline run.
 - `01 Ingestion/04_validate_raw_data.sql`: Bronze row counts for all nine tables.
-- `02 Transformations/03_transformed_data_validation.sql`: five sections, each expected to return zero rows: NULL business keys, duplicate active keys, invalid `_ENDED_AT` / `_CREATED_AT` sequences, referential integrity between active rows, and business rules (review score 1 to 5, numeric values).
-- `03 Reporting or Conformed Data/*/02_validation_*.sql`: checks on the reporting views, including facts that have no matching current dimension row.
+- `02 Transformations/03_transformed_data_validation.sql`: manual queries on Silver, each expected to return zero rows.
+- `03 Reporting or Conformed Data/*/02_validation_*.sql`: checks on the reporting views, including facts with no matching current dimension row. These are run by hand.
 
 ---
 
 ## Known limitations
 
-- Validation scripts must be run and read by hand; they do not yet stop the pipeline.
-- `01_silver_tables.sql` still declares `PRIMARY KEY` / `FOREIGN KEY` constraints. Snowflake does not enforce them, and with SCD Type 2 a key legitimately appears more than once (one closed row per old version), so treat them as documentation only.
-- Geolocation keeps one active row per zip + latitude + longitude (many rows per zip prefix), so customer and seller locations are not resolved to one coordinate yet.
+- The reporting validation scripts have to be run by hand. The Silver checks run inside the pipeline.
+- Geolocation keeps one active row per zip + latitude + longitude (many rows per zip prefix), so customer and seller locations are not resolved to one coordinate yet. The foreign keys from customers and sellers to geolocation were removed for that reason.
+- Column naming is not fully consistent: geolocation uses `CREATED_AT` / `ENDED_AT` and `_SOURCE_FILE`, the other tables use `_CREATED_AT` / `_ENDED_AT` and `SOURCE_FILE`.
 - The raw CSVs are committed to the repository (about 130 MB); they are only needed for the first upload.
 
 ## Roadmap
@@ -318,7 +336,7 @@ Results of `05_profile_raw_data.sql` and `06_profile_followup.sql`:
 - [x] Stored procedures, batch logging and a scheduled task
 - [x] Validation that fails the run
 - [x] Separate roles (loader, analyst, Power BI reader)
-- [ ] Power BI model and dashboards
+- [ ] Power BI model and dashboards (starter report in `PBI Report file/`)
 
 ## Tech stack
 
