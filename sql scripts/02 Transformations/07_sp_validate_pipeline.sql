@@ -27,6 +27,8 @@ DECLARE
 
     v_batch_id NUMBER;
     v_sql      VARCHAR;
+    v_check_name VARCHAR;
+    v_severity   VARCHAR;
     v_total    NUMBER DEFAULT 0;
     v_blocking NUMBER DEFAULT 0;     -- ERROR checks that failed + checks that could not run
     v_warn     NUMBER DEFAULT 0;     -- WARN checks that failed
@@ -40,6 +42,8 @@ BEGIN
     -- run every check: each one inserts its own result row
     FOR rec IN c_checks DO
         v_total := v_total + 1;
+        v_check_name := rec.CHECK_NAME;
+        v_severity   := rec.SEVERITY;
         v_sql := 'INSERT INTO CONTROL.DQ_CHECK_RESULT (BATCH_ID, CHECK_NAME, SEVERITY, FAILED_ROWS) '
               || 'SELECT ' || v_batch_id || ', ''' || rec.CHECK_NAME || ''', ''' || rec.SEVERITY || ''', '
               || '(' || rec.SQL_TEXT || ')';
@@ -49,7 +53,7 @@ BEGIN
             WHEN OTHER THEN
                 -- a check that cannot run must never pass silently
                 INSERT INTO CONTROL.DQ_CHECK_RESULT (BATCH_ID, CHECK_NAME, SEVERITY, STATUS, ERROR_MESSAGE)
-                VALUES (:v_batch_id, :rec.CHECK_NAME, :rec.SEVERITY, 'ERROR', :SQLERRM);
+                VALUES (:v_batch_id, :v_check_name, :v_severity, 'ERROR', :SQLERRM);
         END;
     END FOR;
 

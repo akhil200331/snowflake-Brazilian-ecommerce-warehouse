@@ -10,7 +10,7 @@
 -- -----------------------------------------------------
 -- 1. CREATE THE TASK
 -- -----------------------------------------------------
-USE ROLE SYSADMIN;
+USE ROLE ECOM_LOADER;
 USE WAREHOUSE ECOM_DEV;
 USE DATABASE ECOM_DWH_DEV;
 USE SCHEMA CONTROL;
