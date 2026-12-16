@@ -21,7 +21,7 @@ CREATE OR REPLACE TASK CONTROL.T_RUN_PIPELINE
     --   every 6 hours : 'USING CRON 0 */6 * * * Asia/Kolkata'
     --   every hour    : 'USING CRON 0 * * * * Asia/Kolkata'
     --   fixed interval: '60 MINUTE'
-    SCHEDULE = 'USING CRON 0 2 * * * Asia/Kolkata'
+    SCHEDULE = 'USING CRON 10 22 * * * Asia/Kolkata'
     ALLOW_OVERLAPPING_EXECUTION = FALSE        -- never start a run while the previous one is still going
     SUSPEND_TASK_AFTER_NUM_FAILURES = 3        -- stop the schedule after 3 failed runs in a row
     USER_TASK_TIMEOUT_MS = 3600000             -- kill a run that takes longer than 1 hour
